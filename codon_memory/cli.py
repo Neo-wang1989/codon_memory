@@ -6,14 +6,62 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+from pathlib import Path
 from typing import Optional
 
 from . import __version__
 
 DESC = ("Codon 记忆系统：时序回忆通道 + 记忆生命周期治理的记忆中间件。"
-        "命令：demo（合成时序回忆）/ agent（多会话记忆 Agent）/"
-        "memory（本地记忆库治理演示）/ doctor（环境健康检查）。")
+        "命令：remember（记住一条事实）/ recall（按语义召回）/ demo / agent / "
+        "memory / doctor。")
+
+CANONICAL_DB = Path(os.environ.get("CODON_MEMORY_DB",
+                                   r"E:\Python项目\data\memory.db"))
+
+
+def _cli_embedder():
+    """记忆 CLI 用规范嵌入器：优先本地 Ollama bge-m3，不可用则 HashEmbedder。"""
+    try:
+        from .data_real import OllamaEmbedder
+        return OllamaEmbedder(model_name="bge-m3")
+    except Exception:
+        from .interface import HashEmbedder
+        return HashEmbedder()
+
+
+def _open_store():
+    from .local_store import LocalMemoryStore
+    CANONICAL_DB.parent.mkdir(parents=True, exist_ok=True)
+    return LocalMemoryStore(CANONICAL_DB, embedder=_cli_embedder())
+
+
+def _cmd_remember(args) -> int:
+    text = " ".join(args.text)
+    if not text.strip():
+        print("用法：codon-memory remember <要记住的内容>")
+        return 2
+    store = _open_store()
+    mid = store.remember(text, source="user")
+    print(f"已记住 [{mid}]: {text}")
+    store.close()
+    return 0
+
+
+def _cmd_recall(args) -> int:
+    query = " ".join(args.text)
+    if not query.strip():
+        print("用法：codon-memory recall <查询> [--top N]")
+        return 2
+    store = _open_store()
+    hits = store.recall(query, top_k=args.top)
+    if not hits:
+        print("（记忆中暂无相关内容）")
+    for h in hits:
+        print(f"[{h.timestamp}] {h.text}")
+    store.close()
+    return 0
 
 
 def _doctor() -> int:
@@ -82,6 +130,11 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--version", action="version",
                         version=f"codon-memory {__version__}")
     sub = parser.add_subparsers(dest="command", metavar="命令")
+    p_rem = sub.add_parser("remember", help="记住一条事实（写入规范记忆库）")
+    p_rem.add_argument("text", nargs="+", help="要记住的内容")
+    p_rec = sub.add_parser("recall", help="按语义召回记忆")
+    p_rec.add_argument("text", nargs="+", help="查询内容")
+    p_rec.add_argument("--top", type=int, default=5)
     sub.add_parser("demo", help="合成时序回忆 Demo")
     sub.add_parser("agent", help="多会话记忆 Agent 演示（跨会话记忆）")
     sub.add_parser("memory", help="本地记忆库遗忘/固化演示")
@@ -90,6 +143,10 @@ def main(argv: Optional[list] = None) -> int:
     cmd = args.command or "demo"
     if cmd == "doctor":
         return _doctor()
+    if cmd == "remember":
+        return _cmd_remember(args)
+    if cmd == "recall":
+        return _cmd_recall(args)
     if cmd == "agent":
         from .agent import main as m
     elif cmd == "memory":
