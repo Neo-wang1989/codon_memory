@@ -19,9 +19,9 @@ jobs:
         run: |
           pip install build
           python -m build
-      - name: Verify wheel contents
+      - name: Verify wheel install + CLI (with deps)
         run: |
-          python -m pip install --force-reinstall --no-deps dist/*.whl
+          python -m pip install dist/*.whl
           codon-memory --version
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
