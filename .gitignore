@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+.venv/
+venv/
+
+# 运行期数据（由脚本/评测重新生成；大文件不入库）
+data/*
+!data/.gitkeep
+
+# 临时文件
+*.db-shm
+*.db-wal
+_tmp_*.py

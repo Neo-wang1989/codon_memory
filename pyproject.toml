@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codon-memory"
+version = "0.2.0"
+description = "DNA 启发的硅基 Codon 记忆系统：时序回忆通道 + 记忆生命周期治理的记忆中间件"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Codon Memory Authors" }]
+keywords = ["memory", "llm", "agent", "retrieval", "temporal-recall", "sqlite"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "torch>=2.0",
+    "numpy>=1.24",
+    "scikit-learn>=1.2",
+]
+
+[project.optional-dependencies]
+faiss = ["faiss-cpu>=1.7"]
+embed = ["sentence-transformers>=2.2"]
+all = ["faiss-cpu>=1.7", "sentence-transformers>=2.2"]
+dev = ["pytest>=7", "build>=1.0", "twine>=4.0"]
+
+[project.scripts]
+codon-memory = "codon_memory.cli:main"
+
+[tool.setuptools]
+packages = ["codon_memory"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

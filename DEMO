@@ -1,0 +1,18 @@
+"""DEMO 启动入口：转发到 codon_memory 包。
+
+用法：
+    python DEMO                # 默认 200 tick
+    python DEMO 1000           # 1000 tick（长跑自动稀疏打印）
+    python DEMO 200 --config config.json --seed 42
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from codon_memory.demo import main  # noqa: E402
+
+
+if __name__ == "__main__":
+    main()
