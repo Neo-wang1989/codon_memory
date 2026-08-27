@@ -226,3 +226,23 @@ def test_embedder_archived_and_mismatch_detected(tmp_path):
     empty = tmp_path / "empty.db"
     LocalMemoryStore(empty, embedder=HashEmbedder(dim=64)).close()
     LocalMemoryStore(empty, embedder=HashEmbedder(dim=128)).close()
+
+
+def test_readonly_mode_recalls_without_writes(tmp_path):
+    import pytest
+    from codon_memory.interface import HashEmbedder
+    from codon_memory.local_store import LocalMemoryStore, MemoryLimits
+    emb = HashEmbedder(dim=256)
+    db = tmp_path / "ro.db"
+    w = LocalMemoryStore(db, embedder=emb, limits=MemoryLimits(max_size=16))
+    w.remember("用户住在上海", source="user")
+    w.close()
+
+    ro = LocalMemoryStore(db, embedder=emb, readonly=True)
+    hits = ro.recall("住在哪里", top_k=3)
+    assert any("上海" in h.text for h in hits)
+    with pytest.raises(RuntimeError, match="只读"):
+        ro.remember("不许写")
+    with pytest.raises(RuntimeError, match="只读"):
+        ro.promote(hits[0].memory_id)
+    ro.close()

@@ -31,10 +31,11 @@ def _cli_embedder():
         return HashEmbedder()
 
 
-def _open_store():
+def _open_store(readonly: bool = False):
     from .local_store import LocalMemoryStore
     CANONICAL_DB.parent.mkdir(parents=True, exist_ok=True)
-    return LocalMemoryStore(CANONICAL_DB, embedder=_cli_embedder())
+    return LocalMemoryStore(CANONICAL_DB, embedder=_cli_embedder(),
+                            readonly=readonly)
 
 
 def _cmd_remember(args) -> int:
@@ -42,11 +43,17 @@ def _cmd_remember(args) -> int:
     if not text.strip():
         print("用法：codon-memory remember <要记住的内容>")
         return 2
-    store = _open_store()
-    mid = store.remember(text, source="user")
-    print(f"已记住 [{mid}]: {text}")
-    store.close()
-    return 0
+    try:
+        store = _open_store(readonly=False)
+        mid = store.remember(text, source="user")
+        print(f"已记住 [{mid}]: {text}")
+        store.close()
+        return 0
+    except Exception as e:
+        print(f"记住失败：{e}")
+        print("提示：请在 E:\\Python项目 目录下运行本命令（该目录已受信任），"
+              "或在 Codex 中把 E:\\Python项目 加入允许写入的目录。")
+        return 1
 
 
 def _cmd_recall(args) -> int:
@@ -54,8 +61,12 @@ def _cmd_recall(args) -> int:
     if not query.strip():
         print("用法：codon-memory recall <查询> [--top N]")
         return 2
-    store = _open_store()
-    hits = store.recall(query, top_k=args.top)
+    try:
+        store = _open_store(readonly=True)   # 只读：任意目录可查，不写 E:\
+        hits = store.recall(query, top_k=args.top)
+    except Exception:
+        print("（记忆中暂无相关内容）")
+        return 0
     if not hits:
         print("（记忆中暂无相关内容）")
     for h in hits:

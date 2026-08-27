@@ -131,6 +131,7 @@ class LocalMemoryStore:
                  hierarchy=None,
                  ann: bool = True,
                  ann_threshold: int = 20000,
+                 readonly: bool = False,
                  **legacy_kwargs):
         # 路径优先级：显式 path > limits.store_path > 默认 data/memory.db
         if limits is None:
@@ -143,44 +144,53 @@ class LocalMemoryStore:
         self.limits = limits
         self.hierarchy = hierarchy
         self.ann_threshold = ann_threshold
+        self.readonly = readonly
         self._tick = 0
         self._lock = threading.Lock()
 
-        self._conn = sqlite3.connect(self.path, check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("""
-            CREATE TABLE IF NOT EXISTS memories (
-                memory_id TEXT PRIMARY KEY,
-                text TEXT NOT NULL,
-                source TEXT NOT NULL DEFAULT '',
-                memory_type TEXT NOT NULL DEFAULT 'episodic',
-                family INTEGER,
-                member INTEGER,
-                timestamp INTEGER NOT NULL,
-                confidence REAL NOT NULL DEFAULT 0.9,
-                priority REAL NOT NULL DEFAULT 1.0,
-                age INTEGER NOT NULL DEFAULT 0,
-                conflict_flag INTEGER NOT NULL DEFAULT 0,
-                access_count INTEGER NOT NULL DEFAULT 0,
-                last_access INTEGER NOT NULL DEFAULT 0,
-                permanent INTEGER NOT NULL DEFAULT 0,
-                vec BLOB
-            )
-        """)
-        self._conn.execute("""
-            CREATE TABLE IF NOT EXISTS meta (
-                key TEXT PRIMARY KEY, value INTEGER
-            )
-        """)
-        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_ts ON memories(timestamp)")
-        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_fam ON memories(family)")
-        self._conn.commit()
-        self._migrate()
+        if self.readonly:
+            uri = "file:" + str(self.path).replace("\\", "/") + "?mode=ro"
+            self._conn = sqlite3.connect(uri, uri=True,
+                                         check_same_thread=False)
+        else:
+            self._conn = sqlite3.connect(self.path, check_same_thread=False)
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("""
+                CREATE TABLE IF NOT EXISTS memories (
+                    memory_id TEXT PRIMARY KEY,
+                    text TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT '',
+                    memory_type TEXT NOT NULL DEFAULT 'episodic',
+                    family INTEGER,
+                    member INTEGER,
+                    timestamp INTEGER NOT NULL,
+                    confidence REAL NOT NULL DEFAULT 0.9,
+                    priority REAL NOT NULL DEFAULT 1.0,
+                    age INTEGER NOT NULL DEFAULT 0,
+                    conflict_flag INTEGER NOT NULL DEFAULT 0,
+                    access_count INTEGER NOT NULL DEFAULT 0,
+                    last_access INTEGER NOT NULL DEFAULT 0,
+                    permanent INTEGER NOT NULL DEFAULT 0,
+                    vec BLOB
+                )
+            """)
+            self._conn.execute("""
+                CREATE TABLE IF NOT EXISTS meta (
+                    key TEXT PRIMARY KEY, value INTEGER
+                )
+            """)
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ts ON memories(timestamp)")
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_fam ON memories(family)")
+            self._conn.commit()
+            self._migrate()
         row = self._conn.execute(
             "SELECT value FROM meta WHERE key='tick'").fetchone()
         self._tick = int(row[0]) if row and row[0] is not None else 0
-        self._sync_embedder_identity(self.embedder)
-        self._sync_hierarchy(self.hierarchy)
+        if not self.readonly:
+            self._sync_embedder_identity(self.embedder)
+            self._sync_hierarchy(self.hierarchy)
         self._init_ann(ann)
 
     def _init_ann(self, enabled: bool) -> None:
@@ -284,6 +294,8 @@ class LocalMemoryStore:
     def set_limits(self, **updates) -> dict:
         """运行时调整上限/权重，立即生效。
         下调容量/家族上限/永久上限会立刻触发淘汰或降级。"""
+        if self.readonly:
+            raise RuntimeError("只读模式下不允许调整上限")
         with self._lock:
             for key, value in updates.items():
                 if not hasattr(self.limits, key):
@@ -306,6 +318,8 @@ class LocalMemoryStore:
     def remember(self, text: str, source: str = "user",
                  meta: Optional[dict] = None) -> str:
         """存入一条记忆（触发遗忘淘汰），返回 memory_id。"""
+        if self.readonly:
+            raise RuntimeError("只读模式下不允许写入记忆")
         with self._lock:
             self._tick += 1
             tick = self._tick
@@ -478,6 +492,8 @@ class LocalMemoryStore:
     # ---------------- 巩固 ----------------
     def consolidate(self) -> dict:
         """刷新年龄；有家族标签时生成家族语义原型（每族至多一条，默认为永久）。"""
+        if self.readonly:
+            raise RuntimeError("只读模式下不允许巩固")
         with self._lock:
             self._conn.execute(
                 "UPDATE memories SET age = ? - timestamp", (self._tick,))
@@ -517,6 +533,8 @@ class LocalMemoryStore:
     # ---------------- 永久记忆（固化） ----------------
     def promote(self, memory_id: str) -> bool:
         """手动把一条记忆标记为永久（agent/LLM 可显式固化重要记忆）。"""
+        if self.readonly:
+            raise RuntimeError("只读模式下不允许固化")
         with self._lock:
             cur = self._conn.execute(
                 "SELECT COUNT(*) FROM memories WHERE memory_id=?", (memory_id,))
@@ -532,6 +550,8 @@ class LocalMemoryStore:
 
     def forget(self, memory_id: str) -> bool:
         """显式删除一条记忆（永久记忆也可删）。"""
+        if self.readonly:
+            raise RuntimeError("只读模式下不允许删除")
         with self._lock:
             cur = self._conn.execute(
                 "DELETE FROM memories WHERE memory_id=?", (memory_id,))
@@ -584,7 +604,7 @@ class LocalMemoryStore:
 
     def _bump_access(self, ids: List[str]) -> None:
         """累加访问计数并刷新最近访问时间，达到阈值自动固化。"""
-        if not ids:
+        if not ids or self.readonly:
             return
         for mid in ids:
             self._conn.execute(
