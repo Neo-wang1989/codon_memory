@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
+import sqlite3
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -22,7 +25,13 @@ CANONICAL_DB = Path(os.environ.get("CODON_MEMORY_DB",
 
 
 def _cli_embedder():
-    """记忆 CLI 用规范嵌入器：优先本地 Ollama bge-m3，不可用则 HashEmbedder。"""
+    """记忆 CLI 嵌入后端：CODON_MEMORY_EMBED=api 用在线 API，否则本地 Ollama bge-m3。
+    注意：嵌入器与记忆库绑定——换后端必须先跑 migrate-embedder 重建向量。"""
+    backend = os.environ.get("CODON_MEMORY_EMBED", "ollama").lower()
+    if backend == "api":
+        from .api_client import ApiEmbedder
+        model = os.environ.get("LLM_EMBED_MODEL", "BAAI/bge-m3")
+        return ApiEmbedder(model=model)
     try:
         from .data_real import OllamaEmbedder
         return OllamaEmbedder(model_name="bge-m3")
@@ -72,6 +81,66 @@ def _cmd_recall(args) -> int:
     for h in hits:
         print(f"[{h.timestamp}] {h.text}")
     store.close()
+    return 0
+
+
+def _cmd_migrate(args) -> int:
+    """切换嵌入后端：读旧库文本 → 备份旧库 → 用新嵌入器重建规范库。"""
+    if not CANONICAL_DB.exists():
+        print("规范库不存在，无需迁移。")
+        return 0
+    try:
+        old = sqlite3.connect(f"file:{str(CANONICAL_DB).replace(chr(92), '/')}"
+                              "?mode=ro", uri=True)
+        texts = old.execute(
+            "SELECT text, source FROM memories WHERE memory_type='episodic' "
+            "ORDER BY timestamp").fetchall()
+        has_facts = old.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='facts'"
+            ).fetchone() is not None
+        fact_rows = []
+        if has_facts:
+            fact_rows = old.execute(
+                "SELECT fact_id, subject, predicate, object, confidence, "
+                "mentions, first_tick, last_tick, source_turn, status, "
+                "conflict_with, qualifier FROM facts").fetchall()
+        old.close()
+    except Exception as e:
+        print(f"读取旧库失败：{e}")
+        return 1
+
+    backup = CANONICAL_DB.with_name(
+        f"memory.db.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+    shutil.copy2(CANONICAL_DB, backup)
+    for suffix in ("-wal", "-shm"):
+        p = Path(str(CANONICAL_DB) + suffix)
+        if p.exists():
+            shutil.copy2(p, Path(str(backup) + suffix))
+    try:
+        os.remove(CANONICAL_DB)
+    except FileNotFoundError:
+        pass
+
+    from .local_store import LocalMemoryStore
+    from .facts import SemanticFactStore
+    store = LocalMemoryStore(CANONICAL_DB, embedder=_cli_embedder())
+    for text, source in texts:
+        store.remember(text, source=source or "user")
+    store.close()
+    if fact_rows:
+        fs = SemanticFactStore(CANONICAL_DB, embedder=_cli_embedder())
+        fs.close()
+        conn = sqlite3.connect(CANONICAL_DB)
+        conn.executemany(
+            "INSERT OR REPLACE INTO facts (fact_id, subject, predicate, "
+            "object, confidence, mentions, first_tick, last_tick, source_turn, "
+            "status, conflict_with, qualifier) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", fact_rows)
+        conn.commit()
+        conn.close()
+    print(f"迁移完成：{len(texts)} 条记忆、{len(fact_rows)} 条事实重建于 "
+          f"{CANONICAL_DB}")
+    print(f"旧库已备份：{backup}")
     return 0
 
 
@@ -146,6 +215,8 @@ def main(argv: Optional[list] = None) -> int:
     p_rec = sub.add_parser("recall", help="按语义召回记忆")
     p_rec.add_argument("text", nargs="+", help="查询内容")
     p_rec.add_argument("--top", type=int, default=5)
+    sub.add_parser("migrate-embedder",
+                   help="切换嵌入后端后重建规范库（自动备份旧库）")
     sub.add_parser("demo", help="合成时序回忆 Demo")
     sub.add_parser("agent", help="多会话记忆 Agent 演示（跨会话记忆）")
     sub.add_parser("memory", help="本地记忆库遗忘/固化演示")
@@ -158,6 +229,8 @@ def main(argv: Optional[list] = None) -> int:
         return _cmd_remember(args)
     if cmd == "recall":
         return _cmd_recall(args)
+    if cmd == "migrate-embedder":
+        return _cmd_migrate(args)
     if cmd == "agent":
         from .agent import main as m
     elif cmd == "memory":
